@@ -1,0 +1,143 @@
+{
+  "name": "management_inventory",
+  "type": "backend",
+  "domain": "E-commerce / Inventory Management",
+  "description": "Service responsible for managing product stock in an e-commerce platform. It exposes operations to create products, query them, overwrite stock levels, and decrement stock when orders are placed. It acts as the source of truth for availability decisions during checkout.",
+  "architecture": {
+    "style": "Layered monolith (controller -> service -> repository -> entity) over Spring Boot + JPA",
+    "layers": [
+      "controller (REST adapters, request logging, validation entry point)",
+      "service (business logic, transactional boundaries)",
+      "repository (Spring Data JPA)",
+      "entity (JPA-mapped domain model)",
+      "dto (request/response payloads)",
+      "exception (domain exceptions + @RestControllerAdvice)"
+    ],
+    "notes": "The layering is clean but thin: the service holds all business logic with no domain model behavior (anemic entity). There is no separation between read and write models, no application/use-case layer, and transactional boundaries are defined only by @Transactional on service methods. The decrement flow mixes read, validation and write in application code instead of expressing it as an atomic database operation, which is the root architectural weakness."
+  },
+  "features": [
+    "Create product with initial stock level",
+    "Fetch product by id",
+    "Overwrite a product's stock (administrative update)",
+    "Decrement a product's stock by a requested quantity (order placement path)",
+    "Bean Validation on inbound DTOs (non-blank name, non-negative stock, positive quantity)",
+    "Centralized error handling returning structured JSON error payloads",
+    "OpenAPI/Swagger UI documentation of all endpoints",
+    "Preloaded demo data via data.sql (including a stock=1 product to reproduce the race)",
+    "H2 in-memory persistence with H2 console enabled for inspection"
+  ],
+  "businessRules": [
+    "Stock is a non-negative integer and must never go below zero under correct execution",
+    "A decrement request with quantity > current stock must be rejected with an INSUFFICIENT_STOCK (HTTP 409) error",
+    "Decrement quantity must be strictly positive (>= 1); stock on creation/update must be >= 0",
+    "Fetching or mutating a non-existent product returns PRODUCT_NOT_FOUND (HTTP 404)",
+    "PUT /products/{id}/stock is an unconditional overwrite (no delta semantics, no history)",
+    "No reservation/hold concept exists: availability is checked and consumed in a single call"
+  ],
+  "endpoints": [
+    {
+      "method": "POST",
+      "path": "/products",
+      "description": "Create a product with name and initial stock",
+      "request": "CreateProductRequest { name: string, stock: int >= 0 }",
+      "response": "ProductResponse",
+      "errors": ["400 VALIDATION_ERROR"]
+    },
+    {
+      "method": "GET",
+      "path": "/products/{id}",
+      "description": "Retrieve a product by its id",
+      "response": "ProductResponse",
+      "errors": ["404 PRODUCT_NOT_FOUND"]
+    },
+    {
+      "method": "PUT",
+      "path": "/products/{id}/stock",
+      "description": "Overwrite the product's stock level",
+      "request": "UpdateStockRequest { stock: int >= 0 }",
+      "response": "ProductResponse",
+      "errors": ["400 VALIDATION_ERROR", "404 PRODUCT_NOT_FOUND"]
+    },
+    {
+      "method": "POST",
+      "path": "/products/{id}/decrement",
+      "description": "Decrement the product's stock by a quantity (used when an order is placed)",
+      "request": "DecrementStockRequest { quantity: int >= 1 }",
+      "response": "ProductResponse",
+      "errors": ["400 VALIDATION_ERROR", "404 PRODUCT_NOT_FOUND", "409 INSUFFICIENT_STOCK"]
+    }
+  ],
+  "entities": [
+    {
+      "name": "Product",
+      "fields": [
+        { "name": "id", "type": "Long", "notes": "identity-generated primary key" },
+        { "name": "name", "type": "String", "notes": "no uniqueness constraint, no length limit" },
+        { "name": "stock", "type": "Integer", "notes": "mutable, not guarded by @Version or DB-level check" }
+      ],
+      "notes": "Anemic entity: no behavior methods (e.g. decrement(quantity)); all logic lives in ProductService."
+    }
+  ],
+  "externalIntegrations": [
+    "not identified in codebase (no message broker, no payment/order service, no cache, no external HTTP calls)"
+  ],
+  "technicalStack": [
+    "Java 17 (compiled), running on JDK 17+",
+    "Spring Boot 3.3.4 (spring-boot-starter-web, starter-data-jpa, starter-validation)",
+    "Spring Data JPA + Hibernate 6",
+    "H2 in-memory database (ddl-auto=create-drop, defer-datasource-initialization=true)",
+    "Lombok 1.18.38 (@Getter/@Setter/@Builder/@NoArgsConstructor/@AllArgsConstructor)",
+    "springdoc-openapi 2.6.0 (Swagger UI at /swagger-ui.html)",
+    "JUnit 5 + Mockito + AssertJ (spring-boot-starter-test)",
+    "SLF4J logging via Spring Boot's Logback"
+  ],
+  "knownIssues": [
+    "Race condition in ProductService.decrementStock: non-atomic read -> validate -> write allows two concurrent requests to pass validation on the same stock value, causing lost updates and potentially negative stock",
+    "No optimistic locking: Product has no @Version field, so concurrent updates silently overwrite each other instead of failing fast",
+    "No pessimistic locking or SELECT ... FOR UPDATE on the decrement path",
+    "No atomic conditional SQL update (e.g. UPDATE products SET stock = stock - :q WHERE id = :id AND stock >= :q); the invariant is enforced only in application memory",
+    "No database-level CHECK constraint enforcing stock >= 0, so corrupted state can be persisted",
+    "PUT /products/{id}/stock blindly overwrites stock, which can hide or amplify inconsistencies produced by the race (last-writer-wins against in-flight decrements)",
+    "No idempotency mechanism on /decrement: a client retry after a network blip can double-consume stock",
+    "spring.jpa.open-in-view is left at its default (enabled), as reported by the startup warning; this is an anti-pattern for production",
+    "Error responses are ad-hoc Map<String,Object> payloads rather than a typed/standardized schema (e.g. RFC 7807)"
+  ],
+  "technicalDebts": [
+    "Business logic lives entirely in the service layer; Product entity is anemic",
+    "No dedicated use-case / application service layer; controllers talk directly to a single service class that will grow into a god class as features are added",
+    "No mapper abstraction between entity and DTO; ProductResponse.from(Product) is a static helper that will duplicate as more DTOs appear",
+    "No pagination or listing endpoint (GET /products) despite being a standard inventory need",
+    "No audit fields on Product (createdAt, updatedAt, updatedBy); stock history is not retained",
+    "Database schema relies on Hibernate auto-DDL (create-drop) with no migration tool (Flyway/Liquibase)",
+    "Configuration has no profiles (dev/test/prod); H2 console is unconditionally enabled",
+    "No request correlation id / MDC setup, so concurrent-request logs cannot be grouped per transaction"
+  ],
+  "codeSmells": [
+    "Primitive obsession: stock is a raw Integer instead of a Stock/Quantity value object with invariants",
+    "Anemic domain model: setStock() is called from the service rather than a domain method like product.decrement(quantity)",
+    "Leaky read-modify-write pattern expressed imperatively in the service (comments even label the steps 1..4) instead of being pushed into the repository as a single atomic statement",
+    "Exception handler returns untyped Map<String,Object> instead of a dedicated ErrorResponse DTO",
+    "Magic transaction semantics: @Transactional on decrementStock gives the illusion of atomicity against race conditions, which it does not provide under default READ_COMMITTED isolation",
+    "Duplicated 'findById or throw ProductNotFoundException' logic across getProduct / updateStock / decrementStock"
+  ],
+  "testCoverage": {
+    "level": "low",
+    "notes": "Only ProductServiceTest (pure Mockito unit tests) plus a context-loads smoke test. Covers happy paths for create/decrement, insufficient stock, and not-found. No controller/web-layer tests (@WebMvcTest), no repository tests (@DataJpaTest), no integration tests against H2, no validation tests for DTO constraints, and concurrency is explicitly not tested (by design of the exercise but still a real gap)."
+  },
+  "observability": {
+    "logging": "SLF4J via Logback; DEBUG level for com.izanami.management_inventory; decrement path logs 'Stock BEFORE' and 'Stock AFTER' to make the race observable",
+    "notes": "No metrics (no Micrometer/Actuator exposed), no health/liveness/readiness endpoints, no distributed tracing, no MDC/correlation id, no structured (JSON) logs. Logs are useful for local debugging of the concurrency bug but insufficient for production observability."
+  },
+  "exerciseHooks": [
+    "Fix the stock race by replacing the read-modify-write with an atomic conditional update: @Modifying @Query UPDATE Product p SET p.stock = p.stock - :q WHERE p.id = :id AND p.stock >= :q, and treat a return value of 0 as INSUFFICIENT_STOCK",
+    "Introduce optimistic locking by adding @Version to Product and handle OptimisticLockingFailureException with a bounded retry policy on decrementStock",
+    "Introduce pessimistic locking via a repository method annotated @Lock(LockModeType.PESSIMISTIC_WRITE) used only on the decrement path",
+    "Add a database CHECK constraint stock >= 0 (and a matching @Check / DDL) so corrupted state can never be persisted even if application logic regresses",
+    "Promote Product to a rich domain model with a decrement(int quantity) method that throws InsufficientStockException, removing setStock() usage from the service",
+    "Add idempotency-key support on POST /products/{id}/decrement so client retries are safe",
+    "Replace Hibernate auto-DDL with Flyway/Liquibase migrations and disable spring.jpa.open-in-view",
+    "Standardize error responses using RFC 7807 (ProblemDetail) instead of ad-hoc Map payloads",
+    "Add @WebMvcTest controller tests and @DataJpaTest repository tests, including DTO validation cases, to raise coverage beyond the service happy paths",
+    "Expose Spring Boot Actuator with health, info, and Prometheus metrics; add MDC correlation ids and structured JSON logging"
+  ]
+}
