@@ -10,6 +10,10 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.List;
+
+import static org.springframework.data.jpa.domain.AbstractPersistable_.id;
+
 /**
  * Core inventory logic.
  *
@@ -51,6 +55,12 @@ public class ProductService {
         log.info("Fetching product id={}", id);
         return productRepository.findById(id)
                 .orElseThrow(() -> new ProductNotFoundException(id));
+    }
+
+    @Transactional(readOnly = true)
+    public List<Product> getAllProducts() {
+        log.info("Fetching all products");
+        return productRepository.findAll();
     }
 
     @Transactional

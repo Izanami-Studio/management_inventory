@@ -20,6 +20,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 @RestController
 @RequestMapping("/products")
 @Tag(name = "Products", description = "Inventory management endpoints")
@@ -47,6 +49,15 @@ public class ProductController {
         log.info("GET /products/{}", id);
         return ResponseEntity.ok(ProductResponse.from(productService.getProduct(id)));
     }
+
+    @GetMapping
+    @Operation(summary = "Get all products")
+    public ResponseEntity<List<ProductResponse>> getAll() {
+        log.info("GET /products");
+        List<ProductResponse> productsResponse = productService.getAllProducts().stream().map(p -> ProductResponse.from(p)).toList();
+        return ResponseEntity.ok(productsResponse);
+    }
+
 
     @PutMapping("/{id}/stock")
     @Operation(summary = "Overwrite a product's stock")
